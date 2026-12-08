@@ -12,7 +12,6 @@
     body {
       font-family: 'Noto Sans TC', sans-serif;
     }
-    /* 自訂捲軸樣式 */
     ::-webkit-scrollbar {
       width: 6px;
       height: 6px;
@@ -47,7 +46,7 @@
       </div>
 
       <div class="flex items-center gap-3">
-        <button onclick="fetchProducts()" class="text-sm text-slate-600 hover:text-indigo-600 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:border-indigo-200 bg-white transition">
+        <button type="button" onclick="fetchProducts()" class="text-sm text-slate-600 hover:text-indigo-600 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:border-indigo-200 bg-white transition">
           <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
@@ -67,7 +66,7 @@
           <p id="alert-message" class="text-sm mt-0.5 whitespace-pre-line"></p>
         </div>
       </div>
-      <button onclick="hideAlert()" class="text-current opacity-60 hover:opacity-100 p-1 rounded-lg transition" aria-label="關閉提示">
+      <button type="button" onclick="hideAlert()" class="text-current opacity-60 hover:opacity-100 p-1 rounded-lg transition" aria-label="關閉提示">
         <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
         </svg>
@@ -132,7 +131,7 @@
       </section>
 
       <!-- 右側 / 下方：即時購物車與結帳表單 (佔 5 欄) -->
-      <aside class="lg:col-span-5 lg:sticky lg:top-22 space-y-6">
+      <aside class="lg:col-span-5 lg:sticky lg:top-20 space-y-6">
         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <!-- 購物車標題列 -->
           <div class="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
@@ -237,7 +236,7 @@
 
     // 狀態管理
     let products = [];
-    let cart = []; // 結構: [{ id, name, price, qty, image }]
+    let cart = []; // 結構: [{ id, name, price, qty }]
 
     // ==========================================
     // 初始化載入
@@ -256,7 +255,6 @@
       const titleEl = document.getElementById('alert-title');
       const messageEl = document.getElementById('alert-message');
 
-      // 重設樣式
       box.className = 'rounded-xl p-4 border flex items-start justify-between gap-3 shadow-sm transition-all duration-300';
 
       if (type === 'success') {
@@ -283,7 +281,6 @@
       messageEl.textContent = message;
       container.classList.remove('hidden');
 
-      // 自動捲動至頂部確保使用者看到提示
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -305,19 +302,40 @@
       emptyEl.classList.add('hidden');
       badgeEl.textContent = '載入中...';
 
+      // 加入 15 秒逾時控制，避免無限期停在「載入中...」
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+
       try {
-        const response = await fetch(GAS_PRODUCTS_URL, {
+        const urlWithTimestamp = `${GAS_PRODUCTS_URL}?t=${Date.now()}`;
+        const response = await fetch(urlWithTimestamp, {
           method: 'GET',
-          redirect: 'follow'
+          redirect: 'follow',
+          signal: controller.signal
         });
+
+        clearTimeout(timeoutId);
 
         if (!response.ok) {
           throw new Error(`HTTP 錯誤狀態碼: ${response.status}`);
         }
 
-        const rawData = await response.json();
+        // 先讀取純文字，方便判斷是否被導向 Google 登入頁 (HTML)
+        const responseText = await response.text();
+        let rawData;
+        try {
+          rawData = JSON.parse(responseText);
+        } catch (e) {
+          console.error('GAS 回傳非 JSON 內容:', responseText.slice(0, 300));
+          throw new Error('GAS 回傳的不是有效的 JSON（請確認 GAS 部署權限「誰可以存取」是否已設為「所有人」）');
+        }
 
-        // 相容常見的 GAS 回傳格式：直接陣列 [...] 或包裝物件 { data: [...] } / { products: [...] } / { items: [...] }
+        // 檢查 GAS 程式碼自訂的 status: "error"
+        if (rawData && rawData.status === 'error') {
+          throw new Error(`GAS 後端回報錯誤：${rawData.message || '未知錯誤'}`);
+        }
+
+        // 取出 data 陣列（相容直接回傳陣列或包在 data/products/items 內）
         let list = [];
         if (Array.isArray(rawData)) {
           list = rawData;
@@ -327,27 +345,53 @@
           list = rawData.products;
         } else if (rawData && Array.isArray(rawData.items)) {
           list = rawData.items;
+        } else {
+          throw new Error('回傳資料格式不正確，找不到商品陣列');
         }
 
-        // 標準化欄位名稱（相容中英文欄位鍵名）
-        products = list.map((item, index) => ({
-          id: String(item.id ?? item.product_id ?? item.ID ?? item['編號'] ?? `PROD-${index + 1}`),
-          name: String(item.name ?? item.title ?? item.product_name ?? item['商品名稱'] ?? item['名稱'] ?? `未命名商品 ${index + 1}`),
-          price: Number(item.price ?? item.unit_price ?? item['價格'] ?? item['單價'] ?? 0),
-          category: String(item.category ?? item.type ?? item['分類'] ?? '精選商品'),
-          description: String(item.description ?? item.desc ?? item['描述'] ?? item['說明'] ?? ''),
-          image: String(item.image ?? item.image_url ?? item.img ?? item['圖片'] ?? ''),
-          stock: item.stock !== undefined ? Number(item.stock) : (item['庫存'] !== undefined ? Number(item['庫存']) : null)
-        }));
+        if (list.length > 0) {
+          console.log('成功從 GAS 讀取商品，第一筆原始資料欄位為：', list[0]);
+        }
+
+        // 標準化欄位名稱（自動相容各種試算表中文/英文標題）
+        products = list
+          .filter(item => Object.values(item).some(val => val !== '' && val !== null))
+          .map((item, index) => {
+            const keys = Object.keys(item);
+            const findVal = (candidates) => {
+              for (const k of candidates) {
+                if (item[k] !== undefined && item[k] !== '') return item[k];
+              }
+              return undefined;
+            };
+
+            const stockVal = findVal(['stock', 'qty', 'quantity', '庫存', '庫存數量', '數量', '剩餘數量']);
+
+            return {
+              id: String(findVal(['id', 'ID', '編號', '商品編號', '貨號']) ?? `PROD-${index + 1}`),
+              name: String(findVal(['name', 'title', 'product_name', '商品名稱', '品名', '名稱', '商品']) ?? item[keys[0]] ?? `未命名商品 ${index + 1}`),
+              price: Number(findVal(['price', 'unit_price', '價格', '售價', '單價', '金額']) ?? 0),
+              category: String(findVal(['category', 'type', '分類', '類別', '種類']) ?? '精選商品'),
+              description: String(findVal(['description', 'desc', '描述', '說明', '規格', '備註']) ?? ''),
+              image: String(findVal(['image', 'image_url', 'img', '圖片', '圖片網址', '照片']) ?? ''),
+              stock: stockVal !== undefined ? Number(stockVal) : null
+            };
+          });
 
         renderProducts();
       } catch (error) {
+        clearTimeout(timeoutId);
         console.error('讀取商品失敗:', error);
         loadingEl.classList.add('hidden');
         emptyEl.classList.remove('hidden');
-        document.getElementById('products-empty-text').textContent = '無法從 Google Apps Script 載入商品資料，請稍後再試。';
+
+        const errMsg = error.name === 'AbortError'
+          ? '連線逾時（超過 15 秒未回應），請檢查網路或 GAS 網址是否正確。'
+          : error.message;
+
+        document.getElementById('products-empty-text').textContent = `載入失敗：${errMsg}`;
         badgeEl.textContent = '載入失敗';
-        showAlert('error', '商品載入失敗', `無法取得商品清單：${error.message}`);
+        showAlert('error', '無法讀取商品目錄', errMsg);
       }
     }
 
@@ -373,7 +417,7 @@
         gridEl.classList.add('hidden');
         emptyEl.classList.remove('hidden');
         document.getElementById('products-empty-text').textContent = products.length === 0
-          ? '目前沒有上架的商品'
+          ? '目前試算表中沒有上架的商品資料'
           : '找不到符合搜尋條件的商品';
         return;
       }
@@ -410,9 +454,12 @@
               </div>
 
               <div class="p-4">
-                <h3 class="font-bold text-slate-900 text-base line-clamp-1" title="${escapeHtml(product.name)}">
-                  ${escapeHtml(product.name)}
-                </h3>
+                <div class="flex items-start justify-between gap-2">
+                  <h3 class="font-bold text-slate-900 text-base line-clamp-1" title="${escapeHtml(product.name)}">
+                    ${escapeHtml(product.name)}
+                  </h3>
+                  ${product.stock !== null ? `<span class="text-[11px] text-slate-400 shrink-0">庫存 ${product.stock}</span>` : ''}
+                </div>
                 ${product.description ? `<p class="text-xs text-slate-500 mt-1 line-clamp-2">${escapeHtml(product.description)}</p>` : ''}
               </div>
             </div>
@@ -451,6 +498,10 @@
 
       const existing = cart.find(item => item.id === productId);
       if (existing) {
+        if (product.stock !== null && existing.qty >= product.stock) {
+          showAlert('warning', '已達庫存上限', `「${product.name}」目前最高庫存為 ${product.stock} 件。`);
+          return;
+        }
         existing.qty += 1;
       } else {
         cart.push({
@@ -469,7 +520,15 @@
       const index = cart.findIndex(item => item.id === productId);
       if (index === -1) return;
 
-      cart[index].qty += delta;
+      const product = products.find(p => p.id === productId);
+      const nextQty = cart[index].qty + delta;
+
+      if (delta > 0 && product && product.stock !== null && nextQty > product.stock) {
+        showAlert('warning', '已達庫存上限', `「${product.name}」目前最高庫存為 ${product.stock} 件。`);
+        return;
+      }
+
+      cart[index].qty = nextQty;
       if (cart[index].qty <= 0) {
         cart.splice(index, 1);
       }
@@ -554,7 +613,6 @@
       event.preventDefault();
       hideAlert();
 
-      // 驗證購物車是否為空
       if (cart.length === 0) {
         showAlert('warning', '購物車為空', '請先將至少一項商品加入購物車再送出訂單！');
         return;
@@ -565,7 +623,6 @@
       const spinner = document.getElementById('submit-btn-spinner');
       const btnText = document.getElementById('submit-btn-text');
 
-      // 收集表單資料
       const customer = {
         name: document.getElementById('customer-name').value.trim(),
         phone: document.getElementById('customer-phone').value.trim(),
@@ -576,7 +633,6 @@
       const totalQuantity = cart.reduce((sum, item) => sum + item.qty, 0);
       const totalAmount = cart.reduce((sum, item) => sum + (item.price * item.qty), 0);
 
-      // 打包成完整的 JSON 訂單物件
       const orderPayload = {
         orderTime: new Date().toISOString(),
         customer: customer,
@@ -593,7 +649,7 @@
         }
       };
 
-      // 進入載入中狀態
+      // 按鈕進入載入中狀態
       submitBtn.disabled = true;
       spinner.classList.remove('hidden');
       btnText.textContent = '訂單處理中...';
@@ -608,7 +664,7 @@
           body: JSON.stringify(orderPayload)
         });
 
-        // 讀取回應文字並嘗試解析為 JSON（處理 n8n Respond to Webhook 回傳）
+        // 讀取 n8n Respond to Webhook 回傳的 JSON 結果
         const responseText = await response.text();
         let responseData = {};
         try {
@@ -617,7 +673,6 @@
           responseData = { message: responseText };
         }
 
-        // 判斷 HTTP 狀態碼與回傳內容中的 status 欄位
         const isLogicError = responseData.status && ['error', 'fail', 'failed'].includes(String(responseData.status).toLowerCase());
 
         if (!response.ok || isLogicError) {
@@ -625,13 +680,12 @@
           throw new Error(errMsg);
         }
 
-        // 取得 n8n Respond to Webhook 回傳的訊息
         const successMessage = responseData.message || '訂單已成功送出！';
 
-        // 顯示成功提示訊息
+        // 顯示後端回傳的訊息於提示視窗
         showAlert('success', '訂單送出成功', successMessage);
 
-        // 清空購物車與結帳表單
+        // 清空購物車與表單
         clearCart();
         form.reset();
 
@@ -640,10 +694,9 @@
         showAlert(
           'error',
           '訂單送出失敗',
-          `無法完成訂單送出：${error.message}\n（請確認本機 n8n Webhook 服務是否已啟動並開啟測試監聽，且已設定允許 CORS 跨來源請求）`
+          `無法完成訂單送出：${error.message}\n（請確認本機 n8n Webhook 服務已啟動並開啟測試監聽，且已設定允許 CORS 跨來源請求）`
         );
       } finally {
-        // 恢復按鈕狀態
         submitBtn.disabled = false;
         spinner.classList.add('hidden');
         btnText.textContent = '確認送出訂單';
